@@ -1,0 +1,12 @@
+node_modules/
+.playwright-mcp/
+.DS_Store
+*.token
+.env
+.env.*
+*.log
+*.pem
+*.key
+authorization.json
+*.orig
+*.rej

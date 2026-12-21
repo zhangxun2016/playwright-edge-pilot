@@ -1,0 +1,411 @@
+--- a/node_modules/playwright-core/lib/coreBundle.js
++++ b/node_modules/playwright-core/lib/coreBundle.js
+@@ -45579,25 +45579,39 @@
+     import_fs27 = __toESM(require("fs"));
+     import_path26 = __toESM(require("path"));
+     init_fileUtils();
+-    playwrightExtensionId = "mmlmfjhmonkocbjadbfplnigmagldckm";
++    playwrightExtensionId = "fhdncmdehkeaofpchfpaecgmgbipajol";
+     playwrightExtensionInstallUrl = `https://chromewebstore.google.com/detail/playwright-extension/${playwrightExtensionId}`;
+   }
+ });
+
+ // packages/playwright-core/src/server/chromium/crExtensionTransport.ts
++async function findPilotProfile(userDataDir) {
++  const profiles = await listProfileDirectories(userDataDir);
++  const last = (await readLocalStateProfile(userDataDir))?.last_used;
++  if (profiles.includes(last))
++    profiles.unshift(...profiles.splice(profiles.indexOf(last), 1));
++  for (const profile of profiles) {
++    if (await isExtensionInstalledInProfile(import_path27.default.join(userDataDir, profile)))
++      return profile;
++  }
++}
+ async function connectToExtension(progress2, extensionURL, headers) {
+   const { channel, executablePath, userDataDir: customUserDataDir } = extensionURL;
+-  const token = headers["x-playwright-extension-token"];
++  const target = pilotTarget.getStore();
++  if (!target)
++    throw new Error("Edge Pilot requires a dedicated MCP connection.");
++  const token = process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+   const userDataDir = customUserDataDir ?? (executablePath ? void 0 : defaultUserDataDirForChannel(channel));
+-  const profileDirectory = extensionURL.profileDirectory ?? "Default";
+-  if (userDataDir && !executablePath && !await progress2.race(isExtensionInstalledInProfile(import_path27.default.join(userDataDir, profileDirectory))))
+-    throw new Error(`Playwright Extension not found in "${import_path27.default.join(userDataDir, profileDirectory)}". Install it from ${playwrightExtensionInstallUrl}, or give the browser executable in the URL to use a browser at a custom location: extension://${channel}?executablePath=<path>.`);
++  const profileDirectory = extensionURL.profileDirectory ?? (userDataDir ? await progress2.race(findPilotProfile(userDataDir)) : void 0);
++  if (userDataDir && !executablePath && (!profileDirectory || !await progress2.race(isExtensionInstalledInProfile(import_path27.default.join(userDataDir, profileDirectory)))))
++    throw new Error('Load the unpacked Playwright Edge URL Pilot extension in Edge and restart MCP. No Pilot found in "' + import_path27.default.join(userDataDir, profileDirectory ?? "") + '".');
+   const server = new ExtensionServer();
+   const started = server.start();
+   try {
+     const endpoint = await progress2.race(started);
+     progress2.log(`<extension> waiting for the extension at ${endpoint}`);
+     openConnectPageInBrowser(endpoint, {
++      target,
+       channel,
+       executablePath,
+       userDataDir: customUserDataDir,
+@@ -45612,39 +45626,69 @@
+       background: headers["x-playwright-extension-background"] === "true",
+       closeTabsOnDisconnect: headers["x-playwright-extension-close-tabs-on-disconnect"] === "true"
+     }, (error) => server.fail(error));
+-    const transport = await progress2.race(server.transport);
++    const wire = await progress2.race(server.transport);
++    const PilotTransport = require("../../../pilot-transport.cjs");
++    const transport = new PilotTransport(wire, true, (error) => debugLogger.log("extension", error));
++    const cancelFirst = () => transport.close();
++    if (target.force) {
++      if (target.signal?.aborted) cancelFirst();
++      target.signal?.addEventListener("abort", cancelFirst, { once: true });
++    }
++    try {
++      await progress2.race(transport.ready);
++    } finally {
++      target.signal?.removeEventListener("abort", cancelFirst);
++    }
++    target.model = transport;
++    target.appendTab = (n, force = false) => force
++      ? transport.request("pilot.requestAppendTab", [n, pilotTabProof(token, ["append", endpoint, n, true]), true])
++      : transport.request("pilot.requestAppendTab", [n, pilotTabProof(token, ["append", endpoint, n])]);
++    target.openTab = (url3) => transport.request("pilot.requestOpenTab", [url3, pilotTabProof(token, ["open", endpoint, url3])]);
+     progress2.log(`<extension> connected`);
+     return transport;
+   } catch (error) {
+     void started.catch(() => {
+     }).then(() => server.stop());
+     if (error instanceof TimeoutError) {
+-      const advice = token ? `Make sure the extension is installed in the Chrome profile "${profileDirectory}" and the extension token is correct. ${optionHint("extension token")}` : `Make sure the extension is installed in the Chrome profile "${profileDirectory}", and allow the connection on the connect page. Increase the connection timeout to have more time. ${optionHint("connection timeout")}`;
+-      throw new TimeoutError(`Playwright extension did not connect within ${progress2.timeout / 1e3}s after opening the connect page. ${advice} If the connect page asks to update the extension, update it.`);
++      throw new TimeoutError("Edge Pilot did not connect in time. Check the approval page, reload Pilot 0.8.0 or newer in Edge and restart MCP.");
+     }
+     throw error;
+   }
+ }
+ function openConnectPageInBrowser(endpoint, options, onError) {
+-  const { clientName, tabGroup, resumeSession, background, closeTabsOnDisconnect, token } = options;
++  const { clientName, tabGroup, target, token } = options;
++  if (options.resumeSession || options.closeTabsOnDisconnect)
++    throw new Error("Edge Pilot does not resume the entire tab group or close tabs on disconnect.");
+   const url3 = new URL(`chrome-extension://${playwrightExtensionId}/connect.html`);
+   url3.searchParams.set("mcpRelayUrl", endpoint);
+   url3.searchParams.set("client", JSON.stringify({ name: clientName }));
+-  url3.searchParams.set("protocolVersion", process.env.PWTEST_EXTENSION_PROTOCOL ?? protocolVersion.toString());
++  const targeted = target.targetTabNumber !== void 0 || target.targetUrl || target.openUrl;
++  url3.searchParams.set("protocolVersion", target.force ? "4" : targeted ? "3" : "2");
+   if (!tabGroup)
+     url3.searchParams.set("tabGroup", "false");
+   if (tabGroup?.title)
+     url3.searchParams.set("tabGroupTitle", tabGroup.title);
+   if (tabGroup?.color)
+     url3.searchParams.set("tabGroupColor", tabGroup.color);
+-  if (resumeSession)
+-    url3.searchParams.set("resumeSession", "true");
+-  if (background)
+-    url3.searchParams.set("background", "true");
+-  if (closeTabsOnDisconnect)
+-    url3.searchParams.set("closeTabsOnDisconnect", "true");
+-  if (token)
+-    url3.searchParams.set("token", token);
++  url3.searchParams.set("background", "true");
++  if (targeted) {
++    if (!token)
++      throw new Error("Set the Pilot connection token and restart MCP before targeting a tab.");
++    if (target.openUrl)
++      url3.searchParams.set("openUrl", target.openUrl);
++    else if (target.targetUrl)
++      url3.searchParams.set("targetUrl", target.targetUrl);
++    else
++      url3.searchParams.set("targetTabNumber", String(target.targetTabNumber));
++    if (target.force)
++      url3.searchParams.set("force", "true");
++    url3.searchParams.set("pilotProof", pilotTabProof(token, ["connect", url3.searchParams.toString()]));
++  }
++  if (options.channel !== "msedge" || process.platform !== "darwin" ||
++      import_child_process2.spawnSync("/usr/bin/pgrep", ["-x", "Microsoft Edge"]).status !== 0)
++    throw new Error("Open Microsoft Edge yourself before using this pilot.");
++  if (target.openUrl)
++    require("../../../takeover.cjs").requireWindow();
+   const channel = registry.isChromiumAlias(options.channel) ? "chromium" : options.channel;
+   let executablePath = options.executablePath;
+   if (!executablePath) {
+@@ -45660,8 +45704,7 @@
+     args.push(`--user-data-dir=${options.userDataDir}`);
+   if (options.profileDirectory)
+     args.push(`--profile-directory=${options.profileDirectory}`);
+-  if (background && token)
+-    args.push("--open-in-background");
++  args.push("--open-in-background");
+   args.push(url3.toString());
+   const browserProcess = (0, import_child_process2.spawn)(executablePath, args, {
+     windowsHide: true,
+@@ -45685,6 +45728,7 @@
+     init_errors();
+     init_registry();
+     init_crExtensionProfile();
++    init_extension();
+     ws2 = require("./utilsBundle").ws;
+     protocolVersion = 3;
+     optionHint = (option2) => `Refer to the documentation of your Playwright client (library, MCP server or CLI) for how to provide the ${option2}.`;
+@@ -68927,25 +68971,16 @@
+         const tab2 = this._tabs[index];
+         if (!tab2)
+           throw new Error(`Tab ${index} not found`);
+-        await tab2.page.bringToFront();
+         await tab2.updateWebMCPTools();
++        if (!this._tabs.includes(tab2) || tab2.crashed || tab2.page.isClosed())
++          throw new Error("The selected Edge tab is unavailable.");
+         this._setCurrentTab(tab2);
+         return tab2;
+       }
+       async ensureTab() {
+         await this.ensureBrowserContext();
+-        const crashed = this._currentTab?.crashed;
+-        const isolatedContext = this._currentTab?.isolatedContext;
+-        if (crashed) {
+-          this._tabsClosedByClient.add(this._currentTab);
+-          await this._currentTab.page.close().catch(() => {
+-          });
+-          this._setCurrentTab(void 0);
+-        }
+-        if (!this._currentTab)
+-          await this.newTab(isolatedContext);
+-        if (crashed)
+-          this._currentTab.logErrorMessage("Page crashed and was reset to about:blank.");
++        if (!this._currentTab || this._currentTab.crashed)
++          throw new Error("The current Edge tab is unavailable. Select a shared tab or take over a tab by number.");
+         await this._currentTab.waitForInitialized();
+         return this._currentTab;
+       }
+@@ -69088,7 +69123,7 @@
+       _onPageCreated(page, isolatedContext) {
+         const tab2 = new Tab(this, page, isolatedContext, (tab3) => this._onPageClosed(tab3));
+         this._tabs.push(tab2);
+-        if (!this._currentTab)
++        if (!this._currentTab && !this._pilotNeedsSelection)
+           this._setCurrentTab(tab2);
+         this._startPageVideo(page).catch(() => {
+         });
+@@ -69102,7 +69137,8 @@
+           return;
+         if (!this._tabsClosedByClient.has(tab2))
+           this._closedCurrentTabUrls.push(tab2.page.url());
+-        this._setCurrentTab(this._tabs[Math.min(index, this._tabs.length - 1)]);
++        this._pilotNeedsSelection = true;
++        this._setCurrentTab(void 0);
+       }
+       currentWebMCPTools() {
+         return this._currentTab?.webmcpTools()?.tools.map((tool) => tool.mcpTool) ?? [];
+@@ -69118,6 +69154,8 @@
+         if (this._currentTab === tab2)
+           return;
+         this._currentTab = tab2;
++        if (tab2)
++          this._pilotNeedsSelection = false;
+         this.maybeNotifyWebMCPToolsChanged();
+       }
+       routes() {
+@@ -71757,6 +71795,15 @@
+ });
+
+ // packages/playwright-core/src/tools/backend/tabs.ts
++const pilotTarget = new (require("node:async_hooks").AsyncLocalStorage)();
++function pilotTabProof(token, request) {
++  if (!token)
++    return void 0;
++  const issuedAt = Date.now();
++  const message = JSON.stringify(["edge-pilot-v1", issuedAt, ...request]);
++  const mac = require("node:crypto").createHmac("sha256", token).update(message).digest("base64");
++  return issuedAt + "." + mac;
++}
+ var z25, browserTabs, tabs_default;
+ var init_tabs = __esm({
+   "packages/playwright-core/src/tools/backend/tabs.ts"() {
+@@ -71769,33 +71816,34 @@
+       schema: {
+         name: "browser_tabs",
+         title: "Manage tabs",
+-        description: "List, create, close, or select a browser tab.",
++        description: "List or select shared tabs. For an Edge window position, use browser_takeover_tab directly. Legacy connection selectors remain available.",
+         inputSchema: z25.object({
+-          action: z25.enum(["list", "new", "close", "select"]).describe("Operation to perform"),
+-          index: z25.number().optional().describe("Tab index, used for close/select. If omitted for close, current tab is closed."),
+-          url: z25.string().optional().describe("URL to navigate to in the new tab, used for new."),
+-          isolatedContext: z25.string().optional().describe('Name of an isolated browser context to create the new tab in, used for new. Tabs in the same isolated context share cookies and storage, tabs in different contexts are fully isolated. If omitted or "default", the tab is created in the default context.')
++          action: z25.enum(["list", "select"]).describe("Operation to perform"),
++          targetUrl: z25.string().url().optional().describe("Exact URL of an existing Edge tab; applies to list."),
++          targetTabNumber: z25.number().int().positive().optional().describe("One-based position in the current Edge window, from left to right; list only, with Pilot authorization."),
++          appendTabNumber: z25.number().int().positive().optional().describe("One-based Edge window position to add to the active connection; list only, with Pilot authorization."),
++          index: z25.number().optional().describe("Zero-based index in the shared tab list for select.")
+         }),
+         type: "action"
+       },
+       handle: async (context, params2, response2) => {
+-        await context.ensureBrowserContext();
+         switch (params2.action) {
+           case "list": {
+-            await context.ensureTab();
+-            break;
+-          }
+-          case "new": {
+-            const tab2 = await context.newTab(params2.isolatedContext);
+-            if (params2.url) {
+-              const url3 = await tab2.checkUrlAndNavigate(params2.url);
+-              response2.setIncludeSnapshot();
+-              response2.addAction({ name: "navigate", url: url3 });
++            if (params2.targetTabNumber !== void 0) {
++              await context.ensureBrowserContext();
++              if (context.tabs().length !== 1)
++                throw new Error("Expected one approved Edge tab.");
++              break;
+             }
+-            break;
+-          }
+-          case "close": {
+-            await context.closeTab(params2.index);
++            if (!params2.targetUrl) {
++              await context.ensureBrowserContext();
++              break;
++            }
++            const target = new URL(params2.targetUrl);
++            await context.ensureBrowserContext();
++            const matches = context.tabs().filter((tab) => tab.page.url() === target.href);
++            if (matches.length !== 1)
++              throw new Error("Target URL is not uniquely present in the current connection. Disconnect from the pilot extension before requesting a different tab.");
+             break;
+           }
+           case "select": {
+@@ -74874,7 +74922,7 @@
+     "use strict";
+     import_fs61 = __toESM(require("fs"));
+     import_path58 = __toESM(require("path"));
+-    playwrightExtensionId2 = "mmlmfjhmonkocbjadbfplnigmagldckm";
++    playwrightExtensionId2 = "fhdncmdehkeaofpchfpaecgmgbipajol";
+     playwrightExtensionInstallUrl2 = `https://chromewebstore.google.com/detail/playwright-extension/${playwrightExtensionId2}`;
+   }
+ });
+@@ -76362,9 +76410,15 @@
+   });
+   let backendPromise;
+   let heartbeatStarted = false;
++  let pilotConnection;
++  const pilot = factory.toolSchemas.some((s) => s.name === "browser_tabs") ? require("../../../takeover.cjs") : void 0;
++  let pilotCalls = 0;
++  let pilotTakingOver = false;
+   server.setRequestHandler(ListToolsRequestSchema, async () => {
+     serverDebug("listTools");
+     const tools = factory.toolSchemas.map((s) => toMcpTool(s));
++    if (pilot)
++      tools.push(pilot.schema, pilot.openSchema);
+     const backend = await backendPromise?.catch(() => void 0);
+     tools.push(...backend?.dynamicTools?.() ?? []);
+     return { tools };
+@@ -76373,9 +76427,66 @@
+   addServerListener(server, "close", onClose);
+   server.setRequestHandler(CallToolRequestSchema, async (request2, extra) => {
+     serverDebug("callTool", request2);
++    const opening = request2.params.name === "browser_open_tab";
++    const takeover = opening || request2.params.name === "browser_takeover_tab";
++    if (pilotTakingOver || takeover && pilotCalls)
++      return { isError: true, content: [{ type: "text", text: "Another Edge Pilot operation is in progress." }] };
++    pilotCalls++;
++    pilotTakingOver = takeover;
+     try {
++      const argumentsForTool = request2.params.arguments;
++      const started = performance.now();
++      const first = !backendPromise;
++      if (takeover && !pilot)
++        throw new Error("Edge Pilot tab tools are unavailable.");
++      const openUrl = opening ? pilot.openUrl(argumentsForTool) : void 0;
++      const requested = takeover && !opening ? pilot.tabNumber(argumentsForTool) : void 0;
++      const force = requested !== void 0 && argumentsForTool.force === true;
++      if (request2.params.name === "browser_tabs" && Object.hasOwn(argumentsForTool ?? {}, "force"))
++        throw new Error("force is only valid for browser_takeover_tab.");
++      if (force && !process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN)
++        throw new Error("Set the Pilot connection token before forced takeover.");
++      if (opening && !process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN)
++        throw new Error("Set the Pilot connection token and restart MCP before opening a tab.");
++      if (takeover)
++        extra.signal?.throwIfAborted();
++      if (request2.params.name === "browser_tabs" && argumentsForTool?.appendTabNumber !== void 0) {
++        const { action, appendTabNumber, targetTabNumber, targetUrl, index } = argumentsForTool;
++        if (action !== "list" || !Number.isSafeInteger(appendTabNumber) || appendTabNumber < 1 ||
++            targetTabNumber !== void 0 || targetUrl !== void 0 || index !== void 0)
++          throw new Error("Use list with a positive appendTabNumber and no other tab selector.");
++        if (!backendPromise)
++          throw new Error("Connect to Edge Pilot before appending a tab.");
++        await backendPromise;
++        if (!pilotConnection?.appendTab)
++          throw new Error("An active Edge Pilot extension connection is required.");
++        const tab = await pilotConnection.appendTab(appendTabNumber);
++        return { content: [{ type: "text", text: `${tab.alreadyShared ? "Already shared" : "Added to the existing connection"}: ${tab.title || tab.url} (${tab.url})` }] };
++      }
++      let targetUrl;
++      let targetTabNumber;
++      if (request2.params.name === "browser_tabs" && argumentsForTool?.targetTabNumber !== void 0) {
++        const number = argumentsForTool.targetTabNumber;
++        if (argumentsForTool.action !== "list" || !Number.isSafeInteger(number) || number < 1)
++          throw new Error("Use a positive integer targetTabNumber with the list action.");
++        if (argumentsForTool.targetUrl !== void 0 || argumentsForTool.index !== void 0)
++          throw new Error("Supply only one tab selector.");
++        if (backendPromise)
++          throw new Error("Disconnect the current pilot connection before selecting a tab by position.");
++        targetTabNumber = number;
++      }
++      if (request2.params.name === "browser_tabs" && argumentsForTool?.targetUrl !== void 0) {
++        if (argumentsForTool.action !== "list" || typeof argumentsForTool.targetUrl !== "string")
++          throw new Error("Use targetUrl with the list action.");
++        const target = new URL(pilot.openUrl({ url: argumentsForTool.targetUrl }));
++        if (!process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN)
++          throw new Error("Set the pilot extension token before requesting URL attachment.");
++        targetUrl = target.href;
++      }
+       if (!backendPromise) {
+-        const promise = initializeServer(server, factory, transportInitialized, clientId).then((backend2) => {
++        const target = { targetUrl, openUrl, targetTabNumber: requested ?? targetTabNumber, force, signal: force ? extra.signal : void 0 };
++        pilotConnection = target;
++        const promise = pilotTarget.run(target, () => initializeServer(server, factory, transportInitialized, clientId)).then((backend2) => {
+           backend2.on?.("dynamictoolschange", () => {
+             if (backendPromise === promise)
+               void server.sendToolListChanged().catch(serverDebug);
+@@ -76397,7 +76508,12 @@
+         });
+         backendPromise = promise;
+       }
++      const connection = pilotConnection;
+       const backend = await backendPromise;
++      if (takeover)
++        return await pilot.takeoverTab(backend, connection, requested, first, started, extra.signal, openUrl, force);
++      if (backend._context?._pilotNeedsSelection && !["browser_tabs", "browser_close"].includes(request2.params.name))
++        throw new Error("The current Edge tab was closed or detached. Select a shared tab or take over a tab by number.");
+       const toolResult = await backend.callTool(request2.params.name, request2.params.arguments || {}, extra.signal);
+       const mergedResult = mergeTextParts(toolResult);
+       serverDebugResponse("callResult", mergedResult);
+@@ -76407,6 +76523,10 @@
+         content: [{ type: "text", text: "### Error\n" + String(error) }],
+         isError: true
+       };
++    } finally {
++      pilotCalls--;
++      if (takeover)
++        pilotTakingOver = false;
+     }
+   });
+   return server;
+@@ -77296,7 +77416,6 @@
+ async function createExtensionBrowser(extensionURL, options) {
+   const headers = {
+     "x-playwright-extension-client-name": options.clientName,
+-    "x-playwright-extension-token": process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN,
+     "x-playwright-extension-tab-group": options.tabGroup ? void 0 : "false",
+     "x-playwright-extension-tab-group-title": options.tabGroup?.title,
+     "x-playwright-extension-tab-group-color": options.tabGroup?.color,
+@@ -77306,7 +77425,8 @@
+   };
+   for (const [name, value2] of Object.entries(options.headers ?? {}))
+     headers[name.toLowerCase()] = value2;
+-  const timeout = options.timeout ?? +(process.env.PWTEST_EXTENSION_CONNECT_TIMEOUT ?? 3e4);
++  const target = pilotTarget.getStore();
++  const timeout = target?.targetTabNumber || target?.openUrl || target?.targetUrl ? options.timeout ?? +(process.env.PWTEST_EXTENSION_CONNECT_TIMEOUT ?? 3e4) : 0;
+   return await playwright.chromium.connectOverCDP(extensionURL, {
+     headers: Object.fromEntries(Object.entries(headers).filter(([, value2]) => value2)),
+     timeout,

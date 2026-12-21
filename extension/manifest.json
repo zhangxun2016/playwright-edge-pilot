@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Playwright Edge URL Pilot",
+  "version": "0.8.0",
+  "description": "Community modification of the Playwright extension for background tab control in Microsoft Edge via the bundled Pilot MCP patch.",
+  "permissions": [
+    "debugger",
+    "activeTab",
+    "tabs",
+    "tabGroups",
+    "storage",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "lib/background.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Playwright Edge URL Pilot",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9jNx3323iv+6m+NCNvGLJRcAb2IlWXvbNOxNjHPpHH/fI1lN7y8CgtSaztf1tuXCgdL5lnPS69X8Vid7w4QYe5eLbFmyY6liK8kyyx74BmP8Azpk1yISzizSF8iMIPWF9A0Ttoi0UlLqRVEf5JOIZxS0KU8kqkGqFrLWrYqHHefdytqZMBWIPxmGZnE7zjZW5pCOpZ4hML9oFshI3wCWR6OL1dFBD4fv3ep4NTbpeaTpZVaBRxrJgrdqotWZVn1C8EcEetX0Q2S6WlUV7RET4qUB0NphtyRke07Ebyki5q86JGwCgSgPkUCzYH650kWd6xuTB1Xp4m+v14S7YsfQswIDAQAB",
+  "options_page": "pilot-options.html"
+}

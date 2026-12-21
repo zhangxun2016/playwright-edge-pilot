@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Playwright Edge URL Pilot · 授权设置</title>
+<style>
+  body { max-width: 660px; margin: 36px auto; padding: 0 20px; font: 15px/1.6 system-ui, sans-serif; color: #172033; }
+  h1 { font-size: 22px; margin-bottom: 8px; }
+  h2 { margin: 0; font-size: 16px; }
+  p { margin: 6px 0 12px; color: #455569; }
+  fieldset, section { min-width: 0; margin: 18px 0; padding: 16px; border: 1px solid #ccd4df; border-radius: 8px; }
+  section { background: #f5f8fc; }
+  legend { font-weight: 600; }
+  label { display: block; padding: 8px 0 0; font-weight: 600; cursor: pointer; }
+  input { accent-color: #155eac; margin-right: 6px; }
+  label + p { margin: 4px 0 12px 26px; font-size: 14px; }
+  li { overflow-wrap: anywhere; }
+  #sites { max-height: 200px; overflow: auto; }
+  #clear { margin-top: 8px; }
+  button { border: 1px solid #a9bdd7; border-radius: 6px; padding: 7px 16px; background: white; color: #174677; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  button:not(:disabled):hover { border-color: #205794; }
+  #save { background: #155eac; border-color: #155eac; color: white; }
+  #status { display: block; margin: 10px 0; }
+  #backup { margin: 4px 0; }
+  details { margin-top: 8px; font-size: 14px; overflow-wrap: anywhere; }
+  summary { cursor: pointer; color: #2a537a; }
+</style>
+<h1>Playwright Edge URL Pilot 授权设置</h1>
+<p>按序号接管、按完整网址接管和后台新建标签页共用同一种授权方式。仅接受通过身份验证的定向请求。未指定目标时仍由你选页。</p>
+<form>
+  <fieldset>
+    <legend>授权模式</legend>
+    <label><input type="radio" name="mode" id="auto" value="auto" required>全自动授权（默认）</label>
+    <p>已验证的客户端可直接接管指定的 HTTP 或 HTTPS 页面，包括已登录的敏感网站。无需确认，也不会新增记忆。</p>
+    <label><input type="radio" name="mode" id="remember" value="remember">自动记忆授权</label>
+    <p>首次请求某个站点时，由你点击 Allow。下次访问同一协议、域名和端口时自动授权。切换模式会保留记忆。</p>
+    <details>
+      <summary id="count">已记住的站点</summary>
+      <ul id="sites"></ul>
+      <button id="clear" type="button">清除全部记忆</button>
+    </details>
+  </fieldset>
+  <button id="save" disabled>保存并备份</button>
+  <span id="status" role="status"></span>
+</form>
+<section aria-labelledby="backup-title">
+  <h2 id="backup-title">本机备份</h2>
+  <p id="backup" role="status">正在检查备份…</p>
+  <button id="restore" type="button" hidden>从备份填入</button>
+  <details>
+    <summary>备份位置与重装说明</summary>
+    <p>保存时备份授权模式和已记住的站点。同一 Mac 用户共用一份备份。备份不含连接令牌。</p>
+    <code>~/Library/Application Support/Playwright Edge URL Pilot/authorization.json</code>
+    <p>更新时在原扩展卡片上点击「重新加载」。重装后点击「从备份填入」，核对后再保存。如果连接令牌已变，请重新同步令牌并重启 MCP 服务。</p>
+  </details>
+</section>
+<script type="module" src="lib/ui/pilot-options.js"></script>
