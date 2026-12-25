@@ -10,6 +10,8 @@
 
 [安装和配对](#安装和配对) · [实操示例](EXAMPLES.md) · [给助手的中文指令约定](assistant-instructions.md)
 
+**[下载离线使用教程](https://github.com/zhangxun2016/playwright-edge-pilot/raw/refs/heads/main/docs/Playwright-Edge-Pilot-0.9.0.html)** · 保存后双击 HTML，即可查看安装步骤、复制中文指令和查找常见问题。可以单独转发这份教程。
+
 ## 可以做什么
 
 | 想做的事 | 直接对助手说 | 执行结果 |
