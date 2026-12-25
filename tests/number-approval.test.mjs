@@ -1,4 +1,5 @@
 import test from "node:test";
+import "./web-locks.mjs";
 import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -14,7 +15,7 @@ async function mayAutoApprove(tab, proof, request) {
 // Use the installed MCP signer, with a dummy token and no browser or MCP process.
 const bundle = readFileSync(new URL("../node_modules/playwright-core/lib/coreBundle.js", import.meta.url), "utf8");
 const signer = bundle.match(/function pilotTabProof\([\s\S]*?\n\}/)?.[0];
-assert.ok(signer, "Run sh setup.sh to install the Pilot MCP patch.");
+assert.ok(signer, "Run node setup.cjs to install the Pilot MCP patch.");
 const sign = runInNewContext("(" + signer + ")", { require: createRequire(import.meta.url) });
 const token = randomUUID();
 const site = "https://example.test";

@@ -1,14 +1,18 @@
 // Edge native messaging, one request per process. No network or tab access.
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { backupHost, validateSettings } from "./extension/lib/pilot-settings.mjs";
 
 const origin = "chrome-extension://fhdncmdehkeaofpchfpaecgmgbipajol/";
-const support = join(homedir(), "Library/Application Support");
-const directory = join(support, "Playwright Edge URL Pilot");
+const windows = process.platform === "win32";
+const support = windows ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
+  : join(homedir(), "Library/Application Support");
+const appName = "Playwright Edge URL Pilot";
+const directory = join(support, appName);
 const file = join(directory, "authorization.json");
 const maxBytes = 256 * 1024;
 
@@ -23,25 +27,39 @@ function writeAtomic(path, content, mode = 0o600, exclusive = false) {
   }
 }
 
-function install() {
-  const hosts = join(support, "Microsoft Edge/NativeMessagingHosts");
-  const lib = join(directory, "extension/lib");
-  fs.mkdirSync(directory, { mode: 0o700, recursive: true });
+// Registration is injectable so the test suite never touches the real registry.
+export function install(base = support, win = windows, run = execFileSync, node = process.execPath) {
+  const dir = join(base, appName);
+  const hosts = win ? dir : join(base, "Microsoft Edge/NativeMessagingHosts");
+  const lib = join(dir, "extension/lib");
+  fs.mkdirSync(dir, { mode: 0o700, recursive: true });
   fs.mkdirSync(lib, { mode: 0o700, recursive: true });
   fs.mkdirSync(hosts, { mode: 0o700, recursive: true });
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  const script = join(directory, "backup-host.mjs");
-  const launcher = join(directory, "run-backup.sh");
+  const script = join(dir, "backup-host.mjs");
+  const launcher = join(dir, win ? "run-backup.cmd" : "run-backup.sh");
   // Edge does not inherit the interactive shell's Node path. Keep the host
   // outside the unpacked extension so moving the repository cannot erase data.
   writeAtomic(join(lib, "pilot-settings.mjs"),
     fs.readFileSync(new URL("./extension/lib/pilot-settings.mjs", import.meta.url)));
   writeAtomic(script, fs.readFileSync(fileURLToPath(import.meta.url)));
-  writeAtomic(launcher, "#!/bin/sh\nexec " + quote(process.execPath) + " " + quote(script) + ' "$@"\n', 0o700);
-  writeAtomic(join(hosts, backupHost + ".json"), JSON.stringify({
+  const command = win
+    ? '@echo off\r\nsetlocal DisableDelayedExpansion\r\n@chcp 65001 >nul 2>nul\r\n"' +
+      node.replaceAll("%", "%%") + '" "%~dp0backup-host.mjs" "%~1"\r\n'
+    : "#!/bin/sh\nexec " + quote(node) + " " + quote(script) + ' "$@"\n';
+  writeAtomic(launcher, command, 0o700);
+  const manifest = join(hosts, backupHost + ".json");
+  writeAtomic(manifest, JSON.stringify({
     name: backupHost, type: "stdio", path: launcher, allowed_origins: [origin],
     description: "Playwright Edge URL Pilot authorization settings backup"
   }, null, 2) + "\n");
+  if (win) {
+    const reg = win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
+    const key = "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\" + backupHost;
+    run(reg, ["add", key, "/ve", "/t", "REG_SZ", "/d", manifest, "/f"],
+      { windowsHide: true, shell: false, timeout: 10000 });
+  }
+  return manifest;
 }
 
 function load() {
@@ -51,7 +69,9 @@ function load() {
     if (e.code === "ENOENT") return null;
     throw e;
   }
-  if (!stat.isFile() || stat.size > maxBytes || stat.uid !== process.getuid() || (stat.mode & 0o077))
+  // Windows files inherit the user's LocalAppData ACL, not POSIX uid/mode.
+  if (!stat.isFile() || stat.size > maxBytes ||
+      (!windows && (stat.uid !== process.getuid() || (stat.mode & 0o077))))
     throw new Error("unsafe file");
   const data = JSON.parse(fs.readFileSync(file, "utf8"));
   if (![1, 2].includes(data?.version) || typeof data.savedAt !== "string" ||
@@ -77,27 +97,26 @@ function handle(message) {
   return { ok: true, backup };
 }
 
-function readExactly(size) {
-  const bytes = Buffer.alloc(size);
-  for (let offset = 0; offset < size;) {
-    const n = fs.readSync(0, bytes, offset, size - offset);
-    if (!n) throw new Error("truncated message");
-    offset += n;
+// Use the binary stream on both platforms, including Windows named pipes.
+// Edge waits for our reply before closing stdin, so do not wait for EOF.
+async function receive() {
+  const bytes = Buffer.alloc(maxBytes + 4);
+  let offset = 0;
+  for await (const chunk of process.stdin) {
+    offset += chunk.copy(bytes, offset);
+    if (offset < 4) continue;
+    const size = bytes.readUInt32LE();
+    if (!size || size > maxBytes) throw new Error("invalid size");
+    if (offset >= size + 4) return JSON.parse(bytes.toString("utf8", 4, size + 4));
   }
-  return bytes;
+  throw new Error("truncated message");
 }
 
-function receive() {
-  const size = readExactly(4).readUInt32LE();
-  if (!size || size > maxBytes) throw new Error("invalid size");
-  return JSON.parse(readExactly(size).toString("utf8"));
-}
-
-if (process.argv[2] === "--install") {
-  install();
-} else if (process.argv[2] === origin) {
+async function main() {
+  if (process.argv[2] === "--install") return install();
+  if (process.argv[2] !== origin) { process.exitCode = 1; return; }
   let response;
-  try { response = handle(receive()); }
+  try { response = handle(await receive()); }
   catch {
     response = { ok: false, error: "备份读写失败，请检查 authorization.json 的格式和文件权限。原备份已保留。" };
   }
@@ -105,6 +124,7 @@ if (process.argv[2] === "--install") {
   const header = Buffer.alloc(4);
   header.writeUInt32LE(data.length);
   process.stdout.write(Buffer.concat([header, data]));
-} else {
-  process.exitCode = 1;
 }
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+  await main();

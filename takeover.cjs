@@ -1,4 +1,6 @@
 "use strict";
+const { spawnSync } = require("node:child_process");
+const { win32 } = require("node:path");
 
 // Installed by the local Playwright MCP patch. The relay and BrowserBackend
 // are in the same process for Pilot's stdio, non-shared extension connection.
@@ -38,7 +40,7 @@ function openUrl(args) {
 
 // On macOS a running Edge process may have no windows. Check window metadata
 // only, without sending Apple Events, activating Edge or starting the app.
-function requireWindow(run = require("node:child_process").spawnSync) {
+function requireWindow(run = spawnSync) {
   const check = `ObjC.import("CoreGraphics");
     ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0))).some(w =>
       w.kCGWindowOwnerName === "Microsoft Edge" && w.kCGWindowLayer === 0 &&
@@ -47,6 +49,37 @@ function requireWindow(run = require("node:child_process").spawnSync) {
     { encoding: "utf8", timeout: 3000 });
   if (result.status !== 0 || result.stdout.trim() !== "yes")
     throw new Error("No visible Microsoft Edge window found. Open an Edge window first.");
+}
+
+// Only connect to an existing window in this login session. In particular,
+// Windows startup boost can leave msedge.exe running with no windows at all.
+function runningEdge(opening, platform = process.platform, run = spawnSync, env = process.env) {
+  if (platform === "darwin") {
+    if (run("/usr/bin/pgrep", ["-x", "Microsoft Edge"], { timeout: 3000 }).status !== 0)
+      throw new Error("Open Microsoft Edge yourself before using this pilot.");
+    if (opening) requireWindow(run);
+    return; // Playwright resolves the macOS app bundle.
+  }
+  if (platform !== "win32") throw new Error("Edge Pilot requires macOS or Windows.");
+  const powershell = win32.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const query = [
+    '$ErrorActionPreference = "Stop"',
+    '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+    '$session = (Get-Process -Id $PID).SessionId',
+    '$paths = @(Get-Process -Name msedge -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session -and $_.MainWindowHandle -ne 0 } | Select-Object -ExpandProperty Path -Unique)',
+    'if ($paths.Count -ne 1) { exit 3 }',
+    '[Console]::Write($paths[0])'
+  ].join("; ");
+  const result = run(powershell, ["-NoProfile", "-NonInteractive", "-Command", query],
+    { windowsHide: true, shell: false, encoding: "utf8", timeout: 7000 });
+  const exe = result.stdout?.trim() || "";
+  // The profile lookup is for stable Edge. Do not launch another channel or
+  // an arbitrary process that happens to be called msedge.exe.
+  const roots = [env["ProgramFiles(x86)"], env.ProgramFiles, env.ProgramW6432, env.LOCALAPPDATA];
+  if (result.status !== 0 || !roots.some(root => root && win32.isAbsolute(root) &&
+      win32.join(root, "Microsoft", "Edge", "Application", "msedge.exe").toLowerCase() === exe.toLowerCase()))
+    throw new Error("请先打开 Microsoft Edge 正式版窗口，并确认 Windows PowerShell 可用。");
+  return exe;
 }
 
 function tabNumber(args) {
@@ -198,4 +231,4 @@ async function selectTab(backend, connection, number, first, started, signal, op
   return { content: [{ type: "text", text: JSON.stringify(result) }] };
 }
 
-module.exports = { schema, openSchema, openUrl, requireWindow, tabNumber, takeoverTab, waitForTab };
+module.exports = { schema, openSchema, openUrl, requireWindow, runningEdge, tabNumber, takeoverTab, waitForTab };

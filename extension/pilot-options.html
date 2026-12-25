@@ -50,8 +50,9 @@
   <button id="restore" type="button" hidden>从备份填入</button>
   <details>
     <summary>备份位置与重装说明</summary>
-    <p>保存时备份授权模式和已记住的站点。同一 Mac 用户共用一份备份。备份不含连接令牌。</p>
-    <code>~/Library/Application Support/Playwright Edge URL Pilot/authorization.json</code>
+    <p>保存时备份授权模式和已记住的站点。同一系统用户共用一份备份。备份不含连接令牌。</p>
+    <p>Windows<br><code>%LOCALAPPDATA%\Playwright Edge URL Pilot\authorization.json</code></p>
+    <p>macOS<br><code>~/Library/Application Support/Playwright Edge URL Pilot/authorization.json</code></p>
     <p>更新时在原扩展卡片上点击「重新加载」。重装后点击「从备份填入」，核对后再保存。如果连接令牌已变，请重新同步令牌并重启 MCP 服务。</p>
   </details>
 </section>

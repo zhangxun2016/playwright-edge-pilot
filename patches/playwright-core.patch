@@ -120,13 +120,14 @@
 +      url3.searchParams.set("force", "true");
 +    url3.searchParams.set("pilotProof", pilotTabProof(token, ["connect", url3.searchParams.toString()]));
 +  }
-+  if (options.channel !== "msedge" || process.platform !== "darwin" ||
-+      import_child_process2.spawnSync("/usr/bin/pgrep", ["-x", "Microsoft Edge"]).status !== 0)
-+    throw new Error("Open Microsoft Edge yourself before using this pilot.");
-+  if (target.openUrl)
-+    require("../../../takeover.cjs").requireWindow();
++  if (options.channel !== "msedge")
++    throw new Error("Edge Pilot requires Microsoft Edge.");
++  // Resolve the running Windows binary before falling back to the Mac registry.
++  const pilotLauncher = require("../../../takeover.cjs");
++  const liveEdgePath = pilotLauncher.runningEdge(!!target.openUrl);
    const channel = registry.isChromiumAlias(options.channel) ? "chromium" : options.channel;
-   let executablePath = options.executablePath;
+-  let executablePath = options.executablePath;
++  let executablePath = liveEdgePath || options.executablePath;
    if (!executablePath) {
 @@ -45660,8 +45704,7 @@
      args.push(`--user-data-dir=${options.userDataDir}`);

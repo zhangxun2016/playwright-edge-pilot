@@ -6,6 +6,32 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+
+test("the portable Node entry registers both Pilot tools via the real MCP worker", { timeout: 20000 }, async t => {
+  const home = mkdtempSync(join(tmpdir(), "Pilot 用户 测试-"));
+  const entry = fileURLToPath(new URL("../launch.cjs", import.meta.url));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, PLAYWRIGHT_MCP_EXTENSION_TOKEN: "test-only" };
+  const proc = spawn(process.execPath, [entry], { cwd: home, env, windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+  const closed = once(proc, "close");
+  t.after(async () => {
+    proc.stdin.end();
+    const timer = setTimeout(() => proc.kill(), 5000);
+    try { await closed; } finally {
+      clearTimeout(timer);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+  const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+  const send = (method, params, id) => proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+  send("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } }, 1);
+  assert.equal(JSON.parse((await lines.next()).value).result.protocolVersion, "2025-06-18");
+  send("notifications/initialized", {});
+  send("tools/list", {}, 2);
+  const list = JSON.parse((await lines.next()).value).result.tools;
+  assert.ok(list.some(tool => tool.name === "browser_open_tab"));
+  assert.equal(list.find(tool => tool.name === "browser_takeover_tab").inputSchema.properties.force.type, "boolean");
+});
 
 // Stub only the worker behind the real launcher. No Edge, user token or user profile.
 const workerSource = [
@@ -31,25 +57,33 @@ const workerSource = [
 
 function installation(t) {
   const dir = mkdtempSync(join(tmpdir(), "pilot-stdio-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clients = [];
+  t.after(async () => {
+    // Windows locks a process's working directory until that process exits.
+    await Promise.all(clients.map(close => close()));
+    rmSync(dir, { recursive: true, force: true });
+  });
   const cli = join(dir, "node_modules/@playwright/mcp/cli.js");
   const bundle = join(dir, "node_modules/playwright-core/lib/coreBundle.js");
   for (const file of [cli, bundle]) mkdirSync(join(file, ".."), { recursive: true });
-  for (const file of ["launch.sh", "pilot-stdio.cjs", "takeover.cjs", "pilot-transport.cjs"])
+  for (const file of ["launch.sh", "launch.cjs", "pilot-stdio.cjs", "takeover.cjs", "pilot-transport.cjs"])
     copyFileSync(new URL("../" + file, import.meta.url), join(dir, file));
   writeFileSync(cli, workerSource);
-  const upgrade = tag => writeFileSync(bundle, "// pilot-transport.cjs browser_takeover_tab target.force " + tag);
+  const upgrade = tag => writeFileSync(bundle, "// pilotLauncher.runningEdge pilot-transport.cjs browser_takeover_tab target.force " + tag);
   upgrade("first");
-  return { dir, bundle, upgrade, calls: () => readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n") };
+  return { dir, bundle, upgrade, connect: () => client(dir, clients), calls: () => readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n") };
 }
 
-async function client(t, dir) {
-  const proc = spawn("/bin/sh", ["launch.sh"], {
-    cwd: dir, env: { PATH: process.env.PATH, HOME: dir, PLAYWRIGHT_EDGE_PILOT_NODE: process.execPath },
+async function client(dir, clients) {
+  const env = { ...process.env, HOME: dir, USERPROFILE: dir, PLAYWRIGHT_EDGE_PILOT_NODE: process.execPath };
+  delete env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
+  const windows = process.platform === "win32";
+  const proc = spawn(windows ? process.execPath : "/bin/sh", [windows ? "launch.cjs" : "launch.sh"], {
+    cwd: dir, env, windowsHide: true,
     stdio: ["pipe", "pipe", "inherit"]
   });
   const closed = once(proc, "close");
-  t.after(async () => { proc.stdin.end(); await closed; });
+  clients.push(async () => { proc.stdin.end(); await closed; });
   let nextId = 1;
   const pending = new Map();
   createInterface({ input: proc.stdout }).on("line", line => {
@@ -71,9 +105,9 @@ async function client(t, dir) {
 }
 
 test("a new Pilot build replaces only this client's worker before a single takeover", { timeout: 6000 }, async t => {
-  const { dir, calls, upgrade } = installation(t);
-  const first = await client(t, dir);
-  const second = await client(t, dir);
+  const { connect, calls, upgrade } = installation(t);
+  const first = await connect();
+  const second = await connect();
   const old = await first.take(1);
   const other = await second.status();
   assert.equal((await first.take(2)).pid, old.pid);
@@ -88,8 +122,8 @@ test("a new Pilot build replaces only this client's worker before a single takeo
 });
 
 test("a stopped MCP worker recovers on the next numbered takeover, without replay", { timeout: 6000 }, async t => {
-  const { dir, calls } = installation(t);
-  const { call, take } = await client(t, dir);
+  const { connect, calls } = installation(t);
+  const { call, take } = await connect();
   const first = await take(1);
   assert.match((await call("abort", {})).message, /not replayed/);
   assert.match((await call("browser_open_tab", { url: "https://example.test" })).message, /disconnected/);
@@ -98,8 +132,8 @@ test("a stopped MCP worker recovers on the next numbered takeover, without repla
 });
 
 test("incomplete updates, rejected takeovers and opens never trigger a duplicate call", { timeout: 6000 }, async t => {
-  const { dir, bundle, calls, upgrade } = installation(t);
-  const { call, take, status } = await client(t, dir);
+  const { connect, bundle, calls, upgrade } = installation(t);
+  const { call, take, status } = await connect();
   const before = await status();
   assert.equal((await take(9)).isError, true);
   assert.equal((await status()).pid, before.pid);
@@ -112,8 +146,8 @@ test("incomplete updates, rejected takeovers and opens never trigger a duplicate
 });
 
 test("a broken replacement keeps the connected worker and never receives a takeover", { timeout: 6000 }, async t => {
-  const { dir, upgrade, calls } = installation(t);
-  const { take, status } = await client(t, dir);
+  const { dir, connect, upgrade, calls } = installation(t);
+  const { take, status } = await connect();
   const original = await take(1);
   const cli = join(dir, "node_modules/@playwright/mcp/cli.js");
   upgrade("new");
@@ -127,8 +161,8 @@ test("a broken replacement keeps the connected worker and never receives a takeo
 });
 
 test("force never retires a live stale worker and recovers a stopped one once", { timeout: 6000 }, async t => {
-  const { dir, upgrade, calls } = installation(t);
-  const { take, call, status } = await client(t, dir);
+  const { connect, upgrade, calls } = installation(t);
+  const { take, call, status } = await connect();
   const old = await take(1);
   const force = () => call("browser_takeover_tab", { tabNumber: 3, force: true });
   assert.equal((await force()).pid, old.pid);

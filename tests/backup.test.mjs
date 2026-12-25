@@ -13,7 +13,7 @@ test("native install is idempotent and backup stays private, validated and intac
   assert.equal(existsSync(file), false);
   const { backup } = request(write);
   assert.deepEqual(backup.settings, settings);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
   install();
   assert.deepEqual(request({ action: "read" }).backup, backup);
   const other = { ...settings, pilotAutoByNumber: false };

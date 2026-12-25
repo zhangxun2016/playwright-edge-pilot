@@ -2,6 +2,7 @@
 // Only the browser UI, Chrome APIs and remote page responses are simulated.
 import assert from "node:assert/strict";
 import test from "node:test";
+import "./web-locks.mjs";
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { once } from "node:events";

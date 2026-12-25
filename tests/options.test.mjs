@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import "./web-locks.mjs";
 import { readFileSync } from "node:fs";
 import { backupOnUpdate, rememberSite, readSettings } from "../extension/lib/pilot-settings.mjs";
 import { nativeFixture } from "./native-fixture.mjs";
